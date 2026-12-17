@@ -1,8 +1,8 @@
-﻿# GitHub repository settings
+# GitHub repository settings
 
 **Suggested name** — codex-dictate
 
-**About** — Push-to-talk voice input for Codex CLI on Windows. Hold Space to dictate with offline Whisper or the OpenAI speech-to-text API in Windows Terminal.
+**About** — Optional push-to-talk speech-to-text for Codex CLI in Windows Terminal. A separate build keeps the familiar prompt and leaves your official installation untouched. Use offline Whisper or the OpenAI API.
 
 **Topics**
 

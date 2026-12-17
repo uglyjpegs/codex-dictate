@@ -1,12 +1,14 @@
 # Codex Dictate — voice input for Codex CLI in Windows Terminal
 
-Hold **Space** to dictate a prompt, release to transcribe, then edit and press **Enter**. Codex Dictate adds push-to-talk speech-to-text to the Windows Codex CLI prompt. Choose offline English Whisper on your GPU or the OpenAI transcription API.
+**Codex Dictate keeps the familiar Codex CLI interface and adds optional push-to-talk speech-to-text.** It runs as a separate Windows build, so your official Codex installation and usual `codex` command stay unchanged.
+
+Type as usual, or hold **Space** to dictate and release to transcribe. Edit the prompt and press **Enter** to send. Press **F6** to toggle dictation. Choose offline English Whisper on your GPU or the OpenAI transcription API.
 
 ![Codex CLI voice input in Windows Terminal. Hold Space to dictate, release to transcribe, then edit the prompt before pressing Enter.](docs/dictation.gif)
 
 *Illustrated demo of local Whisper dictation. API mode transcribes after you release Space and skips the live preview.*
 
-This community project builds a separate Windows x64 executable from OpenAI Codex 0.178.0. Your usual `codex` command stays in place. It works inside the Codex prompt in Windows Terminal. It does not type into arbitrary shells, WSL or other applications.
+This community build is based on OpenAI Codex 0.178.0 for Windows x64. Dictation works inside its Codex prompt in Windows Terminal. It does not type into other shells, WSL or other applications.
 
 ## Which transcription mode should I use?
 
