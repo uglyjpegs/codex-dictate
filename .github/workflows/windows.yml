@@ -1,0 +1,20 @@
+name: Windows dictation checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/api.test.mjs
+      - shell: pwsh
+        run: |
+          Get-ChildItem *.ps1 | ForEach-Object {
+            [void][scriptblock]::Create((Get-Content $_.FullName -Raw))
+          }
+          git clone --depth 1 --branch rust-v0.178.0 https://github.com/openai/codex.git source
+          git -C source apply --check ../integration.patch

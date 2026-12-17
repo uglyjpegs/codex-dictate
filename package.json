@@ -1,0 +1,14 @@
+{
+  "name": "codex-dictate",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/api.test.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "4.2.0"
+  }
+}

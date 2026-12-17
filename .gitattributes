@@ -1,0 +1,4 @@
+* text=auto
+*.patch text eol=lf -whitespace
+*.rs text eol=lf
+*.mjs text eol=lf

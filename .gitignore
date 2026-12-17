@@ -1,0 +1,9 @@
+/source/
+/v8/
+/node_modules/
+/models/
+.env*
+*.log
+*.pcm
+*.wav
+/check.cmd
