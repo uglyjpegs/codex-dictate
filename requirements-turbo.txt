@@ -1,0 +1,8 @@
+faster-whisper==1.2.1
+ctranslate2==4.9.3
+numpy==2.4.6
+scipy==1.17.1
+onnxruntime==1.26.0
+nvidia-cuda-runtime-cu12==12.8.90
+nvidia-cublas-cu12==12.8.4.1
+nvidia-cudnn-cu12==9.10.2.21

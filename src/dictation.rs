@@ -221,10 +221,10 @@ impl ChatComposer {
                     }
                 }
             }
-            let provider = if std::env::var("CODEX_DICTATE_MODE").as_deref() == Ok("api") {
-                "OpenAI API"
-            } else {
-                "local"
+            let provider = match std::env::var("CODEX_DICTATE_MODE").as_deref() {
+                Ok("api") => "OpenAI API",
+                Ok("turbo") => "Turbo",
+                _ => "local",
             };
             message = Some(if s.released {
                 format!("Transcribing ({provider}) - Esc cancel")

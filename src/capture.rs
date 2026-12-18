@@ -1,4 +1,4 @@
-use base64::Engine;
+use base64::Engine as _;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
@@ -108,11 +108,12 @@ fn request_offset(
     loud: usize,
     bytes: usize,
     next: usize,
+    rate: usize,
 ) -> Option<usize> {
     if finished {
         Some(0)
-    } else if !api && loud > 160 && bytes >= next {
-        Some(bytes.saturating_sub(320_000))
+    } else if !api && loud > rate / 100 && bytes >= next {
+        Some(bytes.saturating_sub(20 * rate))
     } else {
         None
     }
@@ -124,14 +125,32 @@ mod tests {
 
     #[test]
     fn only_local_mode_can_preview() {
-        assert_eq!(request_offset(true, false, 500, 400_000, 48_000), None);
         assert_eq!(
-            request_offset(false, false, 500, 400_000, 48_000),
+            request_offset(true, false, 500, 400_000, 48_000, 16_000),
+            None
+        );
+        assert_eq!(
+            request_offset(false, false, 500, 400_000, 48_000, 16_000),
             Some(80_000)
         );
         for api in [true, false] {
-            assert_eq!(request_offset(api, true, 500, 400_000, 48_000), Some(0));
+            assert_eq!(
+                request_offset(api, true, 500, 400_000, 48_000, 16_000),
+                Some(0)
+            );
         }
+    }
+
+    #[test]
+    fn native_sample_rate_controls_preview_length() {
+        assert_eq!(
+            request_offset(false, false, 600, 1_000_000, 144_000, 48_000),
+            Some(40_000)
+        );
+        assert_eq!(
+            request_offset(true, false, 600, 1_000_000, 144_000, 48_000),
+            None
+        );
     }
 
     #[test]
@@ -141,11 +160,92 @@ mod tests {
     }
 }
 
+// Reuse only a Turbo worker with a completed final response. A cancelled
+// request drops the child and both pipes, including any late response.
+struct Engine {
+    decoder: Decoder,
+    write: SyncSender<String>,
+    lines: Receiver<String>,
+    warm: bool,
+}
+static IDLE: std::sync::Mutex<Option<(Instant, Engine)>> = std::sync::Mutex::new(None);
+
+fn recycle(mut engine: Engine) {
+    engine.warm = true;
+    let since = Instant::now();
+    *IDLE.lock().unwrap() = Some((since, engine));
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(60));
+        let mut slot = IDLE.lock().unwrap();
+        if slot.as_ref().is_some_and(|(stamp, _)| *stamp == since) {
+            slot.take();
+        }
+    });
+}
+
+fn acquire(turbo: bool) -> Result<Engine, &'static str> {
+    if turbo {
+        if let Some((_, mut idle)) = IDLE.lock().unwrap().take() {
+            if matches!(idle.decoder.0.try_wait(), Ok(None)) {
+                return Ok(idle);
+            }
+        }
+    }
+    let variable = if turbo {
+        "CODEX_DICTATE_PYTHON"
+    } else {
+        "CODEX_DICTATE_NODE"
+    };
+    let program = std::env::var_os(variable).ok_or("Start with dictate.ps1")?;
+    let worker = std::env::var_os("CODEX_DICTATE_WORKER").ok_or("Start with dictate.ps1")?;
+    let mut command = Command::new(program);
+    if turbo {
+        command.args(["-I", "-u"]);
+    }
+    let mut decoder = Decoder(
+        command
+            .arg(worker)
+            .env_remove("NODE_OPTIONS")
+            .env_remove("NODE_PATH")
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "Cannot start dictation worker")?,
+    );
+    let stdout = decoder.0.stdout.take().ok_or("No output from decoder")?;
+    let (write, requests) = mpsc::sync_channel::<String>(1);
+    let mut stdin = decoder.0.stdin.take().ok_or("No input to decoder")?;
+    std::thread::spawn(move || {
+        for data in requests {
+            if writeln!(stdin, "{data}").is_err() {
+                break;
+            }
+        }
+    });
+    let (send, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(Engine {
+        decoder,
+        write,
+        lines,
+        warm: false,
+    })
+}
+
 fn run(out: &Sender<Update>, control: Receiver<bool>, window: usize) -> Result<(), &'static str> {
-    let api = match std::env::var("CODEX_DICTATE_MODE").as_deref() {
-        Ok("api") => true,
-        Ok("local") | Err(std::env::VarError::NotPresent) => false,
-        _ => return Err("Use local or api for CODEX_DICTATE_MODE"),
+    let (api, turbo) = match std::env::var("CODEX_DICTATE_MODE").as_deref() {
+        Ok("api") => (true, false),
+        Ok("turbo") => (false, true),
+        Ok("local") | Err(std::env::VarError::NotPresent) => (false, false),
+        _ => return Err("Use turbo, local or api for CODEX_DICTATE_MODE"),
     };
     if api
         && std::env::var("CODEX_DICTATE_KEY")
@@ -155,8 +255,6 @@ fn run(out: &Sender<Update>, control: Receiver<bool>, window: usize) -> Result<(
     {
         return Err("API mode needs CODEX_DICTATE_KEY");
     }
-    let node = std::env::var_os("CODEX_DICTATE_NODE").ok_or("Start with dictate.ps1")?;
-    let worker = std::env::var_os("CODEX_DICTATE_WORKER").ok_or("Start with dictate.ps1")?;
     let device = cpal::default_host()
         .default_input_device()
         .ok_or("No default microphone")?;
@@ -180,41 +278,16 @@ fn run(out: &Sender<Update>, control: Receiver<bool>, window: usize) -> Result<(
     capture.play().map_err(|_| "Microphone could not start")?;
     let mut mic = Some(capture);
     out.send(Update::Level(0)).map_err(|_| "Cancelled")?;
-    let mut decoder = Decoder(
-        Command::new(node)
-            .arg(worker)
-            .env_remove("NODE_OPTIONS")
-            .env_remove("NODE_PATH")
-            .creation_flags(0x08000000)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "Cannot start Node.js")?,
-    );
-    let stdout = decoder.0.stdout.take().ok_or("No output from decoder")?;
-    let (write, requests) = mpsc::sync_channel::<String>(1);
-    let mut stdin = decoder.0.stdin.take().ok_or("No input to decoder")?;
-    std::thread::spawn(move || {
-        for data in requests {
-            if writeln!(stdin, "{data}").is_err() {
-                break;
-            }
-        }
-    });
-    let (send, lines) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if send.send(line).is_err() {
-                break;
-            }
-        }
-    });
+    let engine = acquire(turbo)?;
+    let mut ready = engine.warm;
+    let lines = &engine.lines;
+    let write = &engine.write;
+    let pcm_rate = if turbo { rate } else { 16000 };
     let mut pcm = Vec::new();
     let mut phase = 0;
     let mut loud = 0;
-    let mut next = 48000;
-    let mut ready = false;
+    let mut next = 3 * pcm_rate;
+
     let mut final_sent = false;
     let start = Instant::now();
     let mut level = start;
@@ -239,18 +312,18 @@ fn run(out: &Sender<Update>, control: Receiver<bool>, window: usize) -> Result<(
         }
         for block in rx.try_iter() {
             for x in block? {
-                phase += 16000;
+                phase += pcm_rate;
                 while phase >= rate {
                     phase -= rate;
                     peak = peak.max(x.unsigned_abs());
-                    if x.unsigned_abs() > 300 {
+                    if x.unsigned_abs() > if turbo { 180 } else { 300 } {
                         loud += 1;
                     }
                     pcm.extend(x.to_le_bytes());
                 }
             }
         }
-        if start.elapsed().as_secs() > 150 || pcm.len() > 3_840_000 {
+        if start.elapsed().as_secs() > 150 || pcm.len() > 240 * pcm_rate {
             return Err("Dictation limit reached");
         }
         if mic.is_some() && level.elapsed().as_millis() >= 65 {
@@ -264,7 +337,7 @@ fn run(out: &Sender<Update>, control: Receiver<bool>, window: usize) -> Result<(
             if pcm.is_empty() {
                 return Err("No audio packets. Check Remote Desktop microphone redirection.");
             }
-            if loud < 160 || pcm.len() < 6400 {
+            if loud < pcm_rate / 100 || pcm.len() < pcm_rate * 2 / 5 {
                 return Err("No clear speech detected");
             }
             if t.elapsed().as_secs() > 30 {
@@ -284,6 +357,9 @@ fn run(out: &Sender<Update>, control: Receiver<bool>, window: usize) -> Result<(
                         if words.is_empty() {
                             return Err("No speech detected");
                         }
+                        if turbo {
+                            recycle(engine);
+                        }
                         let _ = out.send(Update::Done(words.to_owned()));
                         return Ok(());
                     }
@@ -294,6 +370,8 @@ fn run(out: &Sender<Update>, control: Receiver<bool>, window: usize) -> Result<(
             Err(mpsc::TryRecvError::Disconnected) => {
                 return Err(if api {
                     "API worker failed. Check Node.js"
+                } else if turbo {
+                    "Check Turbo setup, CUDA libraries and model"
                 } else {
                     "Check local model, WebGPU and npm dependencies"
                 });
@@ -303,13 +381,22 @@ fn run(out: &Sender<Update>, control: Receiver<bool>, window: usize) -> Result<(
         if !ready {
             continue;
         }
-        if let Some(offset) = request_offset(api, finished.is_some(), loud, pcm.len(), next) {
+        if let Some(offset) =
+            request_offset(api, finished.is_some(), loud, pcm.len(), next, pcm_rate)
+        {
             final_sent = finished.is_some();
+            let payload = base64::engine::general_purpose::STANDARD.encode(&pcm[offset..]);
+            let request = if turbo {
+                let kind = if final_sent { "final" } else { "preview" };
+                format!("{rate} {kind} {payload}")
+            } else {
+                payload
+            };
             write
-                .try_send(base64::engine::general_purpose::STANDARD.encode(&pcm[offset..]))
+                .try_send(request)
                 .map_err(|_| "Decoder input unavailable")?;
             ready = false;
-            next = pcm.len() + 48000;
+            next = pcm.len() + 3 * pcm_rate;
         }
     }
 }

@@ -7,3 +7,11 @@
 *.pcm
 *.wav
 /check.cmd
+
+.venv*/
+__pycache__/
+*.pyc
+*.part
+/vocabulary.txt
+*.local.*
+/private/
